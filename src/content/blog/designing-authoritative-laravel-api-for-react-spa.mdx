@@ -1,0 +1,150 @@
+---
+title: "Designing an authoritative Laravel API for a React SPA"
+description: "Architecture notes from StockPilot: why the Laravel REST API is the single authority, how Sanctum cookie authentication works for a separate React SPA, and how policies and transactional services keep the rules server-side."
+date: "2026-11-26"
+category: "Laravel"
+tags: ["laravel", "api", "react", "sanctum"]
+featured: false
+---
+
+StockPilot began with a deliberate split: a React 19 single-page app for the interface and a Laravel 13 REST API for everything else. The front end is genuinely separate — it talks to the backend only over HTTP — and that constraint shaped the whole design.
+
+This article covers the patterns that made the split work and the ones I would reuse in the next project.
+
+<Callout type="note" title="Project context">
+StockPilot is a portfolio inventory and warehouse platform. Its README records a verification run: 14 backend tests with 31 assertions passing, a successful production frontend build and clean lint. No production usage, uptime or customer metrics are claimed.
+</Callout>
+
+## The API is the authority
+
+The most important rule was simple: **no business rule exists only in React**. The interface can hide a button, format a number or disable a field, but it cannot be the place where "a storekeeper can only transfer stock out of their assigned warehouse" is decided.
+
+In practice, that meant every mutation passes through the same layers on the server:
+
+1. **Route middleware** — authenticated, active account, verified where needed.
+2. **Form request** — request shape and field validation.
+3. **Policy** — does this user have permission for this specific record and action?
+4. **Transactional service** — the business operation, including locking and ledger writes.
+5. **API resource** — a consistent response shape.
+
+Each layer has one job. When something goes wrong, I usually know which layer to inspect first.
+
+## Versioned routes over cookies
+
+The API lives under `/api/v1`. Versioning from the first commit costs almost nothing and avoids retrofitting later. The SPA authenticates with Laravel Sanctum's cookie-based SPA authentication, which means the browser holds an HTTP-only session cookie rather than an API token stored in JavaScript.
+
+The flow is the standard Sanctum one:
+
+1. The SPA requests a CSRF cookie from `/sanctum/csrf-cookie`.
+2. It posts credentials to the login endpoint, including the CSRF token.
+3. Subsequent requests are same-origin (or same-site) with credentials included and the session cookie attached.
+4. Protected endpoints rely on session authentication via Sanctum's middleware.
+
+<Callout type="tip" title="Why cookies here">
+Token-based authentication is a good fit for mobile apps and third-party clients. For a same-origin SPA, Sanctum's cookie mode avoids putting long-lived credentials in `localStorage`, and CSRF protection remains in place. Choose the mode that matches your client.
+</Callout>
+
+For local development, the SPA dev server and the API run on different ports, so the stateful domains and CORS configuration need to be explicit. Getting that right early saved hours of confusing 419 and 401 responses.
+
+## Validation and error shape
+
+Form requests keep controllers thin and validation consistent:
+
+```php
+final class StoreTransferRequest extends FormRequest
+{
+    public function authorize(): bool
+    {
+        return $this->user()->can('create', StockTransfer::class);
+    }
+
+    public function rules(): array
+    {
+        return [
+            'from_warehouse_id' => ['required', 'integer', 'exists:warehouses,id'],
+            'to_warehouse_id' => ['required', 'integer', 'different:from_warehouse_id', 'exists:warehouses,id'],
+            'items' => ['required', 'array', 'min:1'],
+            'items.*.product_id' => ['required', 'integer', 'exists:products,id'],
+            'items.*.quantity' => ['required', 'numeric', 'gt:0'],
+            'notes' => ['nullable', 'string', 'max:1000'],
+        ];
+    }
+}
+```
+
+Laravel returns a 422 response with field errors by default. The SPA maps those errors back to form fields, while a 403 from a policy is shown as a permission message rather than a generic failure. That distinction — validation error versus authorisation error versus conflict — is something the interface relies on, and it only works if the API is consistent about it.
+
+## Transactions and row locks live in services
+
+The core inventory rules are transactional: lock the affected inventory rows in a consistent order, verify available quantity, append immutable stock movements and update the ledger state — all in one database transaction. Putting that inside a controller would make it hard to reuse and hard to test.
+
+A simplified sketch of the shape:
+
+```php
+final class PostStockMovement
+{
+    public function handle(Inventory $inventory, string $type, float $quantity, User $actor): StockMovement
+    {
+        return DB::transaction(function () use ($inventory, $type, $quantity, $actor) {
+            $locked = Inventory::query()
+                ->whereKey($inventory->getKey())
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $newBalance = $type === 'out'
+                ? $locked->quantity - $quantity
+                : $locked->quantity + $quantity;
+
+            if ($type === 'out' && $newBalance < 0) {
+                throw ValidationException::withMessages([
+                    'quantity' => 'Insufficient stock in this warehouse.',
+                ]);
+            }
+
+            $locked->update(['quantity' => $newBalance]);
+
+            return $locked->movements()->create([
+                'type' => $type,
+                'quantity' => $quantity,
+                'balance_after' => $newBalance,
+                'created_by' => $actor->id,
+            ]);
+        });
+    }
+}
+```
+
+The SPA does not compute balances. It sends an intent and renders the state the API returns. This is a recurring principle in separated front ends: **send commands, not derived state**. If the client sends "set quantity to 42", concurrent users overwrite each other. If it sends "receive 5 units on this purchase order", the server can serialize the operation and update the ledger correctly.
+
+## Queries are scoped, not filtered by the client
+
+Role-based access covers more than actions. Warehouse assignments determine what a user can see. Rather than sending all warehouses to the SPA and hiding rows in the interface, the API scopes queries by the authenticated user's assignments and permissions.
+
+Policies then check the specific record:
+
+```php
+public function view(User $user, Warehouse $warehouse): bool
+{
+    return $user->hasRole('administrator')
+        || $user->warehouses()->whereKey($warehouse->getKey())->exists();
+}
+```
+
+This combination — scoped collection queries plus per-record policies — is what makes cross-warehouse leakage hard. A user from Warehouse A asking for a transfer belonging to Warehouse B gets a 403 or 404, regardless of what the interface displays.
+
+## Tests that prove the boundary
+
+The feature tests worth writing are not only the happy paths. The ones that gave me the most confidence covered:
+
+- Duplicate business references rejected by database constraints, including under concurrent-style requests.
+- Transfer approval, shipping and receiving without counting goods twice while in transit.
+- Negative stock prevented when two outgoing movements compete for the same inventory row.
+- Access to warehouses and records outside a user's assignment refused.
+
+Those tests run against MySQL in CI, which matters because row locking and unique constraint behaviour are database features. SQLite has its own semantics; the test environment should match production where the rules depend on the database engine.
+
+## Closing notes
+
+Splitting an application into an SPA and an API is not automatically better than a server-rendered monolith. It adds CORS, session and deployment considerations. But if you do split it, make the API a genuine authority: validate at the boundary, authorise on the server, keep transactions in one place and let the interface stay a presentation layer.
+
+Done that way, the architecture is not complicated to explain. It is just a set of clear responsibilities that happen to live in different places.

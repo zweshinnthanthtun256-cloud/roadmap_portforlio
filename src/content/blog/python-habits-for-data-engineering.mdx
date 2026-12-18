@@ -1,0 +1,150 @@
+---
+title: "Python habits I'm building for data engineering"
+description: "A learning note on the Python practices I am deliberately forming now — typed functions, clear project structure, pure transformations, logging and tests — so the skills transfer to Glue, Spark and Airflow later."
+date: "2026-10-15"
+category: "Python"
+tags: ["python", "data-engineering", "learning"]
+featured: false
+---
+
+My professional programming is mostly PHP with Laravel, plus JavaScript and Vue. Python is part of my learning path toward data engineering, and it is a different kind of language to write production code in: less scaffolding, more freedom, and more ways to make a mess if you are not deliberate.
+
+Rather than treating Python as a stepping stone to Spark and Airflow, I am trying to build strong habits now. These are the practices I am practising, and why each one matters for data work.
+
+<Callout type="learning" title="Learning note">
+Python is an active learning area for me, not a language I claim professional experience in. This article describes the habits I am building and how I am practising them.
+</Callout>
+
+## Typed functions, even in small scripts
+
+Data code gets read more often than it gets written — by future me, by reviewers and by whoever debugs a failed job at night. Type hints make the expected shape of data explicit:
+
+```python
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+
+
+@dataclass(frozen=True)
+class SaleRecord:
+    order_id: str
+    order_date: date
+    region: str
+    amount: Decimal
+
+
+def normalise_regions(records: list[SaleRecord]) -> list[SaleRecord]:
+    aliases = {"yangon": "Yangon", "mandalay": "Mandalay"}
+
+    return [
+        SaleRecord(
+            order_id=record.order_id,
+            order_date=record.order_date,
+            region=aliases.get(record.region.strip().lower(), record.region.strip()),
+            amount=record.amount,
+        )
+        for record in records
+    ]
+```
+
+Using `Decimal` for money is a small example of a habit that matters: floating-point rounding errors in financial data are silent and expensive. `dataclass(frozen=True)` gives me lightweight, immutable records — a natural fit for data moving through a pipeline.
+
+I am also running `mypy` or `pyright` on lab code. Type checking is not about pleasing a tool; it is a fast feedback loop that catches wrong assumptions about data shape before they become bad rows.
+
+## Pure transformations in the middle
+
+In data pipelines, the transformation step is the easiest place to mix concerns: reading from S3, parsing, cleaning, writing and logging all in one function. I am learning to split that into three parts:
+
+1. **I/O at the edges** — read raw input, write output. Small, explicit functions.
+2. **Pure transformations in the middle** — take data in, return new data out. No network, no global state.
+3. **Orchestration on top** — the script or DAG that wires the steps together.
+
+Pure functions are dramatically easier to test and reason about. A function that turns a list of raw rows into typed records can be tested with plain examples — no buckets, no credentials, no mocks.
+
+This is the same instinct as keeping Laravel controllers thin and domain services focused, just applied to data.
+
+## A predictable project layout
+
+A small Python project should still look like a project, not a folder of notebooks:
+
+```text
+sales-lab/
+  pyproject.toml
+  src/
+    sales_lab/
+      __init__.py
+      config.py
+      extract.py
+      transform.py
+      load.py
+  tests/
+    test_transform.py
+    fixtures/
+      sample_sales.csv
+  .env.example
+  README.md
+```
+
+The habits behind this layout:
+
+- **`pyproject.toml` from day one**, even before publishing anything. Dependencies and tool configuration live in one place.
+- **`src/` layout** so imports work the same way in tests and when installed.
+- **Configuration through environment variables**, documented in `.env.example`, never hard-coded bucket names or paths.
+- **Fixtures in `tests/fixtures/`** — small, synthetic sample files checked into the repository. No real or personal data in a learning lab.
+
+## `pathlib`, `logging` and explicit errors
+
+Three standard-library habits that I am deliberately practising:
+
+- **Use `pathlib.Path` instead of string concatenation** for file paths. It is clearer and less error-prone across operating systems.
+- **Use `logging` instead of print statements** in pipeline code. Logs need timestamps, levels and context when a job runs in Glue or Airflow.
+- **Raise explicit, typed errors** when data violates an expectation. A batch job that fails loudly on unexpected nulls is better than one that writes a half-empty partition and moves on.
+
+For configuration, a small typed settings object loaded from environment variables keeps the entry point clean. If a variable is missing, fail at startup with a clear message instead of failing fifteen minutes into the job.
+
+## Testing with plain examples
+
+Because the transformations are pure, the tests can be simple and fast:
+
+```python
+from datetime import date
+from decimal import Decimal
+
+from sales_lab.transform import normalise_regions
+from sales_lab.types import SaleRecord
+
+
+def test_regions_are_trimmed_and_normalised() -> None:
+    records = [
+        SaleRecord("A-1", date(2026, 9, 1), "  YANGON ", Decimal("120.50")),
+        SaleRecord("A-2", date(2026, 9, 1), "Mandalay", Decimal("80.00")),
+    ]
+
+    result = normalise_regions(records)
+
+    assert [record.region for record in result] == ["Yangon", "Mandalay"]
+
+
+def test_amounts_keep_their_exact_value() -> None:
+    record = SaleRecord("A-3", date(2026, 9, 1), "Yangon", Decimal("0.10"))
+
+    assert normalise_regions([record])[0].amount == Decimal("0.10")
+```
+
+The tests document intent as much as they verify behaviour. When I later move logic into a PySpark transformation, the same expectations still apply — and I already have them written down.
+
+## The gap between scripts and pipelines
+
+Writing tidy Python functions is necessary but not sufficient for data engineering. What I am consciously working toward next:
+
+- **Idempotent writes** — re-running a job for a given date overwrites that partition safely.
+- **Incremental processing** — understanding how job bookmarks and partition-aware reads avoid reprocessing everything.
+- **Memory-aware processing** — moving from list comprehensions over all rows to generators or chunked reads, and eventually to Spark for data that does not fit on one machine.
+- **Orchestration** — turning scripts into tasks with dependencies, retries and alerts in Apache Airflow.
+- **Data quality checks** — expectations about completeness, uniqueness and freshness that run with the pipeline.
+
+Python is the thread that connects those topics. Every one of them is easier when the Python underneath is clear, typed, tested and boring in the best sense.
+
+## A final note on honesty
+
+It is tempting to write "Python for data engineering" articles from the position of an expert. I am not one yet. What I can share honestly is the practice: the code I am writing, the habits I am choosing and the gaps I can name. That is the same principle I apply across this portfolio — label what is professional experience, what is practising and what is currently being learned.

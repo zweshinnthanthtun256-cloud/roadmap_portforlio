@@ -1,0 +1,126 @@
+---
+title: "Tenant isolation in a multi-tenant Laravel CRM"
+description: "What it takes to keep one Laravel application safe for many companies at once: application-level isolation, role boundaries, seat limits and deliberate billing states — lessons from building CoreFlow CRM."
+date: "2026-12-10"
+category: "Software Engineering"
+tags: ["laravel", "multi-tenancy", "architecture", "security"]
+featured: true
+---
+
+Multi-tenant SaaS sounds like a hosting decision. In practice it is a product decision: can one codebase, one deployment and one database serve many companies without ever letting one company's data leak into another's?
+
+I built **CoreFlow CRM** as a portfolio project to answer that question in code. It is a multi-tenant CRM where each company works inside its own workspace — contacts, leads, opportunities, follow-up tasks and billing state. This article walks through the architectural choices that mattered most, and the ones I would repeat.
+
+<Callout type="note" title="Project context">
+CoreFlow CRM is a portfolio build, not a commercial deployment. No customer data, usage metrics or revenue are claimed. The source is public on GitHub if you want to read the implementation alongside this article.
+</Callout>
+
+## Two audiences, one codebase
+
+The first useful split was not "tenants and non-tenants". It was identifying the two audiences that use the system:
+
+- **Platform administrators** approve company registrations, manage plans and review sensitive decisions such as manual billing verification.
+- **Company users** work inside a single workspace: managing contacts, moving opportunities through stages and collaborating with teammates.
+
+Keeping those areas separate in routing, navigation and authorization made every later decision simpler. A company user should never be one misconfigured policy away from a platform view, and a platform admin should not casually browse tenant records without a reason and an audit trail.
+
+## Isolation is an application-layer guarantee
+
+The database is shared. Every tenant-owned table carries a `company_id`, but a column by itself protects nothing — isolation has to be enforced on the way in. In Laravel, I used a global scope plus explicit query constraints so that tenant-scoped records are always filtered by the authenticated user's company.
+
+A simplified version of the idea:
+
+```php
+// app/Models/Concerns/BelongsToCompany.php
+trait BelongsToCompany
+{
+    protected static function bootBelongsToCompany(): void
+    {
+        static::addGlobalScope('company', function (Builder $builder) {
+            $companyId = auth()->user()?->company_id;
+
+            if ($companyId !== null) {
+                $builder->where($builder->qualifyColumn('company_id'), $companyId);
+            }
+        });
+
+        static::creating(function (Model $model) {
+            $model->company_id ??= auth()->user()?->company_id;
+        });
+    }
+}
+```
+
+Global scopes are a convenience, not the whole answer. The rules that made isolation trustworthy were:
+
+1. **Tenant-owned models use the trait consistently** — contacts, leads, opportunities, tasks, invoices, invitations and audit entries all belong to a company.
+2. **Route model binding never trusts an ID alone.** When a route resolves a contact, the company scope must be part of the query. A record belonging to another company resolves to a 404, which is the correct response — it does not confirm that the record exists elsewhere.
+3. **Writes are validated against the same boundary.** Policies check that the authenticated user belongs to the same company as the record they are acting on, not just that they hold a role.
+
+The scope handles the default path. Policies handle the deliberate exceptions, like platform administrators performing a reviewed action. Every exception is visible in the code because it is written out rather than assumed.
+
+## Roles belong to the company
+
+A common mistake in multi-tenant systems is treating "role" as a global property of a user. If a person is an `admin`, an `admin` of what?
+
+In CoreFlow, company roles are scoped to company membership. A user's role on Company A should not grant anything on Company B, and changing someone's membership must not require editing global user fields. Platform-level privileges are modelled separately, which also keeps the admin console honest: it is not a super-powered company role, it is a different area of the application with its own checks and its own audit records.
+
+In practice, policies become small and readable:
+
+```php
+public function update(User $user, Contact $contact): bool
+{
+    return $user->company_id === $contact->company_id
+        && $user->hasCompanyRole(['owner', 'admin', 'sales']);
+}
+```
+
+Notice what the policy checks first: same company. Role comes second. That ordering is intentional — a role check without a tenant check is how cross-tenant bugs happen.
+
+## Invitations and seat limits are domain logic
+
+Registration approval, team invitations and seat limits are where multi-tenancy gets practical. They are not UI conveniences; they are rules that decide whether a new person can see a company's data.
+
+A few decisions worth documenting:
+
+- **Registration requires approval.** Creating an account does not automatically create a workspace.
+- **Invitations are single-use and time-bound.** Accepting an invitation creates a membership tied to one company and one role, and the invitation cannot be replayed.
+- **Seat limits are enforced on the server.** The number of seats comes from the company's plan or trial state, and the check happens inside the same transaction that accepts the invitation or adds a member. The interface can hide an "Invite" button, but the button is not the rule.
+
+That last point is a recurring theme in production software: the server is the authority. Hiding a control only improves the experience. Enforcing the rule is what keeps the system correct.
+
+## Billing verification without a payment gateway
+
+CoreFlow deliberately does not integrate a payment gateway. Instead, it models a workflow that many small teams already use: a company upgrades, submits a transfer reference for a manual invoice, and a platform administrator verifies it.
+
+The interesting part is the state machine. A workspace can be on trial, active-paid or restricted after cancellation. Each state needs clear answers to ordinary questions:
+
+- What can members still read and write when a trial expires?
+- What changes when a transfer reference is submitted but not yet verified?
+- How does an administrator reject an invalid reference without corrupting the account state?
+- What does cancellation mean immediately, and at the end of the period?
+
+Modelling these states explicitly — with transitions that administrators can trigger and audit records for every decision — turned out to be more valuable than a payment button. It also gives the portfolio project something honest to demonstrate: a realistic billing workflow with no third-party credentials required.
+
+## Treating AI features as assistive
+
+CoreFlow includes optional AI summaries and follow-up drafts. The design constraints matter more than the feature list:
+
+- Disabled by default; company owners opt in.
+- Quota-limited so a workspace cannot run up unbounded cost.
+- Draft-only, presented for human review, never acting on CRM data by itself.
+- Usage recorded so administrators can see what was generated.
+
+This is a small example of a broader principle: adding a capability should come with a clear boundary around what it is allowed to do. With AI features in particular, "assistive and reversible" is a better default than "autonomous".
+
+## What I would tell the next developer
+
+If you are building multi-tenant software in Laravel, these are the habits I would keep:
+
+- **Decide where tenancy lives** and enforce it in one obvious place. I chose a shared database with `company_id` on tenant-owned tables; a more isolated design is equally valid if it is applied consistently.
+- **Test the boundary, not just the happy path.** The most useful tests are the ones where a valid user from Company A asks for a record from Company B.
+- **Keep platform and tenant concerns in separate areas.** It is easier to reason about "who can do what" when the two audiences do not share screens.
+- **Put expensive decisions through queues and make sensitive decisions auditable.** Manual billing verification, snapshots and archiving all benefit from a record of who did what and when.
+- **Write down what the system does not claim.** Being clear that this is a portfolio build and not a production SaaS keeps the engineering conversation focused on the actual code.
+
+Multi-tenancy is not one feature you add at the end. It is a constraint you carry through the schema, the policies, the validation and the tests. When it is done well, a company user never sees it working — and that is exactly the point.

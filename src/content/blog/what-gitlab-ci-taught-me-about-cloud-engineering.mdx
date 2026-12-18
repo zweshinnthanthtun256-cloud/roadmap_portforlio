@@ -1,0 +1,132 @@
+---
+title: "What maintaining GitLab CI/CD pipelines taught me about cloud engineering"
+description: "CI/CD is often the first place an application developer meets infrastructure thinking. Here is how pipeline work and Linux troubleshooting connect to the cloud engineering roadmap ahead."
+date: "2026-11-12"
+category: "DevOps"
+tags: ["devops", "ci-cd", "gitlab", "linux", "learning"]
+featured: false
+---
+
+In my day job, GitLab CI/CD and Linux servers are part of the delivery path for the applications I build. I did not start out thinking of that as cloud engineering — it was "getting changes live safely". Over time, though, I noticed that the questions pipelines force you to answer are infrastructure questions.
+
+This article is about what that work has taught me, and how it shapes the way I am approaching AWS, Docker and Terraform.
+
+<Callout type="note" title="A note on scope">
+The CI/CD and Linux experience described here is general and comes from working on enterprise applications. No employer infrastructure, internal system names or confidential details are shared. Docker, Terraform, GitHub Actions and AWS depth are active learning areas for me.
+</Callout>
+
+## A pipeline is a contract
+
+The most valuable shift in perspective was realising what a pipeline really is: a written, executable contract about how software goes from a commit to a running environment.
+
+That contract covers a lot:
+
+- **What "verified" means** — which checks must pass before anything ships, and in what order.
+- **What artefacts are trusted** — the exact build output that gets deployed.
+- **Who can trigger or approve releases** — permissions and protected branches or environments.
+- **How to recover** — what happens when a deployment fails halfway through.
+
+When a pipeline is flaky, it is usually because some part of that contract is implicit. The same is true of cloud infrastructure: if there is no clear, versioned definition of an environment, then "what is deployed" is a matter of opinion.
+
+## Fast feedback, then confidence
+
+Anyone who has waited on a slow pipeline learns to separate checks by the question they answer:
+
+1. **Static checks** — formatting, linting, type checks. Seconds to run, quick to fail.
+2. **Unit tests** — logic in isolation. Fast and deterministic.
+3. **Integration and feature tests** — the database, queues, HTTP layer. Slower, closer to reality.
+4. **Build and package** — produce the artefact once and reuse it in later stages.
+5. **Deploy and verify** — ship the artefact to an environment and confirm it is healthy.
+
+A simplified shape of the flow:
+
+```yaml
+stages:
+  - verify
+  - test
+  - build
+  - deploy
+
+variables:
+  APP_ENV: testing
+
+verify:
+  stage: verify
+  script:
+    - composer install --no-interaction --prefer-dist
+    - vendor/bin/pint --test
+    - npm ci
+    - npm run build
+
+test:backend:
+  stage: test
+  needs: [verify]
+  services:
+    - name: mysql:8.4
+      alias: mysql
+  variables:
+    DB_HOST: mysql
+    MYSQL_DATABASE: app_test
+    MYSQL_ROOT_PASSWORD: secret
+  script:
+    - php artisan test
+
+deploy:staging:
+  stage: deploy
+  needs: [test:backend]
+  environment:
+    name: staging
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  when: manual
+  script:
+    - echo "Deploy the verified artefact here"
+```
+
+The example is illustrative, but the ordering principle is real: fail fast on cheap checks, reuse build output instead of rebuilding, and make production-affecting steps explicit and gated.
+
+## Environments and secrets discipline
+
+Pipelines taught me to think carefully about **where values live**. Database hosts, API keys, signing secrets and deployment credentials cannot be committed. They belong in protected variables, secret stores or identity-based access — and they differ per environment.
+
+This maps directly to AWS Identity and Access Management. In a pipeline, the question is "which jobs can read this variable, on which branch, with whose approval?" In AWS, the question becomes "which role can call which action on which resource?" The mental model is the same: least privilege, scoped by environment, with a clear audit trail.
+
+When I start writing Terraform, I expect the habits from CI variables — explicit environments, no secrets in the repository, least privilege — to carry over almost unchanged.
+
+## The Linux server is the ground truth
+
+A pipeline can only deploy reliably if the target environment behaves predictably. That is why Linux troubleshooting taught me more than any tooling abstraction:
+
+- **File permissions** explain a surprising number of "works locally" failures.
+- **Logs are the first place to look**, and reading them well is a skill.
+- **Processes, ports and services** must be understood to answer "is it actually running?"
+- **Disk, memory and CPU pressure** show up in ways that look like application bugs.
+- **Exact versions of runtimes and extensions** matter; "PHP installed" is not a deployment specification.
+
+When I look at AWS compute today, the services are new but the fundamentals are not. An EC2 instance or a container is still a Linux machine that needs sensible configuration, observability and a way in when something goes wrong.
+
+## From "deploying an app" to "engineering a platform"
+
+The real shift between application deployment and cloud engineering is scope. Deploying an app is about one artefact reaching one server. Engineering a platform is about:
+
+- **Reproducible environments** — networking, compute, storage and IAM defined as code instead of assembled by hand.
+- **Consistent delivery** — the same pipeline pattern across services, with automated tests of the infrastructure definition itself.
+- **Observability by default** — logs, metrics and alarms treated as part of the environment.
+- **Cost awareness** — knowing which resources exist, why, and what they cost.
+
+Pipelines gave me the first glimpse of this: once delivery is automated, the next question is naturally "why is this environment built by hand?". That question is the bridge to Terraform and AWS.
+
+## What I am practising next
+
+To turn these instincts into cloud engineering skills, my practical goals are:
+
+- **Containerise a small application** with a clear Dockerfile and Compose setup, then run it the same way locally and in a cloud environment.
+- **Write Terraform for a small environment** — a VPC, a compute host, storage and least-privilege IAM roles — and run `terraform plan` on pull requests through GitHub Actions.
+- **Bring CI to the projects** — run automated tests, linting and build checks for every repository, and add a workflow that validates infrastructure plans.
+- **Document failures** — every pipeline or deployment problem becomes a short note on what failed, why and what changed.
+
+None of that is a claim of completed cloud engineering experience. It is the practice plan that comes next, built on the delivery discipline I already use at work.
+
+## Takeaway
+
+If you are an application developer curious about cloud engineering, look closely at the delivery work you already do. Every pipeline you write is a small piece of infrastructure thinking: contracts, environments, least privilege and recovery. Take those instincts seriously, learn to express them as code, and the bridge to cloud engineering becomes much shorter than it first appears.

@@ -1,0 +1,132 @@
+---
+title: "Stock is a ledger, not a number: modelling inventory with transactions"
+description: "Why editable stock quantities break under concurrency, and how StockPilot models inventory as an immutable ledger with row locks, database constraints and a two-step warehouse transfer workflow."
+date: "2026-10-29"
+category: "SQL"
+tags: ["sql", "mysql", "transactions", "data-modelling"]
+featured: false
+---
+
+The first version of most inventory systems stores stock as a number on a product row. It is simple, it works in every demo, and it quietly breaks the moment two people use the system at the same time.
+
+StockPilot, my inventory and warehouse management project, was built around the opposite assumption: **stock is a ledger**. The current quantity is a derived fact, and every change is an append-only movement inside a database transaction.
+
+This article explains the data model and the SQL-level reasoning behind it.
+
+## Why a number is not enough
+
+Imagine two staff members process deliveries for the same product at the same moment. With a plain quantity column, both requests read `quantity = 10`, add their own amount and write back:
+
+| Request | Reads | Writes |
+| --- | --- | --- |
+| Delivery A (+5) | 10 | 15 |
+| Delivery B (+3) | 10 | 13 |
+
+One delivery disappears. There is no error, no audit entry and no way to reconstruct what happened. The problem is not the arithmetic — it is that the write was based on a stale read, and nothing recorded the intent.
+
+A ledger fixes this by making every change an explicit event, protected by the database.
+
+## The core tables
+
+The inventory schema keeps two responsibilities separate:
+
+| Table | Purpose | Key properties |
+| --- | --- | --- |
+| `inventories` | Current balance per product and warehouse | Unique on product and warehouse, holds the balance |
+| `stock_movements` | Immutable log of every stock change | Type, quantity, reference, balance after, actor, timestamp |
+
+The `inventories` row is the lockable balance for a product in one warehouse. The `stock_movements` table is the history. Both are written in the same transaction, so they cannot disagree because of an application crash.
+
+Every movement has a **type** — manual in, manual out, reservation release, adjustment, transfer out, transfer in, sale, return — and an optional **reference** to the business document that caused it, such as a purchase order or sales order.
+
+## Lock, check, append
+
+The write path follows a strict sequence inside one transaction:
+
+1. Start a transaction.
+2. Select the inventory row `FOR UPDATE`, locking it for the duration.
+3. Check the business rule — for example, the resulting balance must not be negative.
+4. Update the balance.
+5. Append the movement with `balance_after`.
+6. Commit.
+
+In SQL, the essential part looks like this:
+
+```sql
+START TRANSACTION;
+
+SELECT id, quantity
+FROM inventories
+WHERE product_id = ? AND warehouse_id = ?
+FOR UPDATE;
+
+-- Application checks the rule before continuing:
+-- outgoing movements require quantity - amount >= 0
+
+UPDATE inventories
+SET quantity = quantity - ?, updated_at = NOW()
+WHERE id = ?;
+
+INSERT INTO stock_movements
+  (inventory_id, product_id, warehouse_id, type, quantity, balance_after, reference_type, reference_id, created_by, created_at)
+VALUES
+  (?, ?, ?, 'out', ?, ?, 'manual', NULL, ?, NOW());
+
+COMMIT;
+```
+
+The `FOR UPDATE` clause is the critical line. It serialises competing writers for the same inventory row: the second transaction waits until the first commits, then reads the updated balance. Combined with the check inside the lock, this is what prevents negative stock and lost updates.
+
+A nuance I had to think through: **lock ordering**. Transactions that touch several inventory rows should lock them in a consistent order (for example, by inventory ID) to avoid deadlocks. In Laravel, that means sorting the line items before iterating and locking each row inside the transaction.
+
+## Constraints are part of the design
+
+Application checks explain intent; database constraints enforce truth. StockPilot relies on constraints so that concurrency and retries cannot create impossible states:
+
+- **Unique inventory per product and warehouse** — there is exactly one balance row to lock.
+- **Unique business references** — a movement tied to a unique document reference cannot be applied twice, even if a request is retried.
+- **Foreign keys** — movements always point at a real inventory row and actor.
+- **Non-negative balance where applicable** — the rule is checked inside the locked transaction, and negative-stock prevention is covered by tests that run concurrent-style operations against MySQL.
+
+Relying on database constraints felt slower than an application check at first. But it is the only way to be correct when two requests arrive in the same millisecond. I would rather handle a constraint violation gracefully than discover a duplicate three months later in a report.
+
+## Transfers: the double-count trap
+
+Warehouse transfers are the most instructive part of the domain. A naive implementation decrements the source warehouse and increments the destination in one step. Two problems appear immediately:
+
+1. **Goods in transit vanish.** While a truck is between warehouses, the stock is in neither place, so availability reports understate inventory.
+2. **Or it is counted twice.** If you increment the destination too early, both warehouses claim the goods.
+
+StockPilot models a transfer as a small state machine with explicit steps:
+
+```text
+requested -> approved -> shipped (goods in transit) -> received
+```
+
+- **On ship**: the source inventory is decremented and an outbound transfer movement is written. The quantity is now tracked as in-transit against the transfer, not as available stock.
+- **On receive**: the destination inventory is incremented and a transfer-in movement is written with the destination's new balance.
+- **Approval and shipping are gated** by warehouse assignment and role permissions.
+
+This means the same transfer cannot be shipped twice or received before it ships, and availability at each warehouse stays truthful at every point in the workflow.
+
+## Reading balances: ledger versus snapshot
+
+A useful design question is whether the ledger is the only source of truth. In this project, the `inventories.quantity` column is the fast, authoritative balance for locking and availability queries, while the movement ledger is the audit trail and the reconstructable history.
+
+The two are kept consistent because every change goes through the same transactional service. If I were building a reporting or analytics layer, I would treat `stock_movements` as an append-only event stream — the kind of data that later becomes a fact table in a warehouse, with one row per movement and a date dimension.
+
+That connection to analytics is not a coincidence. Analytical models became easier to reason about once I started seeing the operational schema this way: a current-state table for control, an immutable event log for truth.
+
+## What was verified
+
+The repository README records the project's verification at the time of writing: 14 backend tests with 31 assertions passing, MySQL migrations and seeders completing, clean frontend lint and a successful production frontend build. Those figures describe the test run in the repository, not production usage.
+
+## Rules I would reuse
+
+- **Never overwrite a quantity without a transaction and a lock.**
+- **Append a movement for every change**, including the balance after, so history can be audited.
+- **Enforce idempotency in the database** with unique references, not only in code.
+- **Model transfers as states**, so goods in transit are accounted for exactly once.
+- **Test the database behaviour**, not just the service methods — locking and unique constraints behave differently across engines.
+
+Stock as a ledger is a small idea with wide consequences. It changes how you write queries, how you design states, how you test concurrency and how you talk about data integrity. Once the ledger exists, every question about stock becomes answerable — and that is what a system of record is supposed to provide.

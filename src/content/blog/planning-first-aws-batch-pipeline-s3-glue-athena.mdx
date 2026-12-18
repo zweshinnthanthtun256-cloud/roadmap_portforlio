@@ -1,0 +1,134 @@
+---
+title: "Planning a first AWS batch pipeline with S3, Glue and Athena"
+description: "A learning note on how I am designing my first end-to-end batch pipeline on AWS: zone-based S3 storage, Glue cataloguing and transformation, Athena queries and a cost-aware mindset."
+date: "2026-12-03"
+category: "AWS"
+tags: ["aws", "glue", "athena", "s3", "learning"]
+featured: false
+---
+
+This is a learning note, not a case study. I have not yet shipped a production data pipeline. What follows is the architecture I am using to learn AWS Glue, Amazon Athena and Amazon S3 in a small, reproducible lab — and the questions I want the lab to answer.
+
+<Callout type="learning" title="Learning note">
+AWS Glue, Athena and the data engineering toolchain are part of my active learning path toward 2029. Nothing in this article describes production traffic, measured performance or completed results. It describes the plan and the reasoning behind it.
+</Callout>
+
+## Why start with a batch pipeline
+
+Almost every data platform begins with the same shape: raw data arrives somewhere, gets cleaned and organised, and becomes queryable. Batch pipelines are a good teaching ground because every stage is visible and can be re-run.
+
+My goal for the first lab is deliberately small:
+
+- Land a few sample CSV or JSON files in Amazon S3.
+- Register the raw data in the AWS Glue Data Catalog.
+- Transform it into a curated, partitioned dataset.
+- Query the curated data with SQL in Amazon Athena.
+
+That is enough to touch storage, compute, cataloguing, permissions and cost. Those five concerns show up in almost every data engineering role, which is why the first lab is worth doing carefully even though its dataset is tiny.
+
+## Zone-based storage on S3
+
+The first decision is how to organise buckets and prefixes. A pattern I am adopting is the three-zone layout:
+
+| Zone | Purpose | Example prefix |
+| --- | --- | --- |
+| Raw | Original files, exactly as received | `raw/sales/2026/12/01/` |
+| Curated | Cleaned, typed and partitioned data | `curated/sales/year=2026/month=12/` |
+| Consumption | Query results, exports and Athena output | `athena-results/` |
+
+The raw zone is immutable: once a file lands, it stays as it arrived so the pipeline can always be re-run from source. The curated zone is where types are fixed, duplicates removed and partitions applied. The consumption area is separate so Athena query results never mix with source data.
+
+Two practical rules come with this layout:
+
+1. **One bucket per concern.** Keeping raw data, curated data and query logs in separate buckets makes lifecycle rules, permissions and cost tracking much easier to reason about.
+2. **Never edit raw files to fix them.** Fix the transformation instead. That way the pipeline can replay history when a rule changes.
+
+<Callout type="tip" title="Lifecycle and teardown">
+For a personal learning lab, set lifecycle rules on the raw, curated and logging buckets from day one. Short retention on experiments and a documented teardown path keep the environment affordable enough to rebuild from scratch.
+</Callout>
+
+## Cataloguing with AWS Glue
+
+The Glue Data Catalog is a shared metadata store. A crawler points at a prefix in S3, infers a schema and registers a table that Athena and Glue jobs can reference.
+
+For the raw data, I plan to let a crawler discover the schema first. That is a useful exercise because schema inference is never perfect:
+
+- Field types inferred from a single sample can be wrong later.
+- CSV headers are guesses unless the crawler is configured for them.
+- Nested JSON can produce structs that are awkward to query directly.
+
+The curated table is different. There, the schema should be explicit and stable. I would rather define the curated table myself, with the exact types and partition keys the consumers expect, than rely on an automated guess.
+
+## Transforming from raw to curated
+
+The transformation is where the real data engineering happens. For the first lab, the transformation is simple: select the columns the analytics query needs, cast types, trim whitespace and add a partition column. The implementation choice is between a Glue job (usually written in PySpark) and a Glue for Spark script that stays close to plain Python.
+
+A sketch of the job logic I am practising:
+
+```python
+import sys
+
+from awsglue.context import GlueContext
+from awsglue.utils import getResolvedOptions
+from pyspark.context import SparkContext
+from pyspark.sql import functions as F
+
+args = getResolvedOptions(sys.argv, ["JOB_NAME", "RAW_BUCKET", "CURATED_BUCKET"])
+glue_context = GlueContext(SparkContext.getOrCreate())
+spark = glue_context.spark_session
+
+raw = spark.read.json(f"s3://{args['RAW_BUCKET']}/sales/")
+
+curated = (
+    raw
+    .withColumn("order_date", F.to_date("order_date"))
+    .withColumn("amount", F.col("amount").cast("decimal(12, 2)"))
+    .dropDuplicates(["order_id"])
+)
+
+(
+    curated
+    .write
+    .mode("overwrite")
+    .partitionBy("year", "month")
+    .parquet(f"s3://{args['CURATED_BUCKET']}/sales/")
+)
+```
+
+The excerpt is intentionally small. The learning value is in the details around it:
+
+- **Idempotency.** Re-running the job for the same day should replace that day's partition, not double the data.
+- **Partitioning.** Partitioning by date speeds up filtered queries in Athena and lowers bytes scanned. Over-partitioning a tiny dataset creates small files, so the lab is a good place to see that trade-off directly.
+- **Schema enforcement.** Explicit casts prevent garbage types from flowing downstream. A wrong amount should fail visibly, not silently become null.
+- **Job bookmarks.** Glue can track processed input files. Understanding bookmarks is important before scheduling a job repeatedly.
+
+## Querying with Athena and reasoning about cost
+
+Athena is serverless SQL over data in S3. You pay primarily by the amount of data scanned, which makes it a useful teacher for cost-aware habits. The plan is to test the same query with and without partition filters and compare the bytes scanned in the query details.
+
+Habits I want to build early:
+
+- Always filter on partition columns when a query only needs part of the data.
+- Select only the columns needed instead of `SELECT *` on wide tables.
+- Use columnar formats such as Parquet rather than raw CSV for curated data.
+- Check the query plan and bytes scanned, not just the result row count.
+
+A review question for the curated table is whether a view or a simple aggregate belongs in the warehouse layer later. For the lab, plain SQL against the curated table is enough.
+
+## Where Terraform fits
+
+The architecture is small enough to build by hand once or twice, then rebuild from code. Terraform is the goal: bucket definitions, lifecycle rules, IAM roles for Glue and Athena, the crawler and the job definition all declared as code.
+
+I am not treating Terraform as a box to tick. The point is reproducibility: if the whole lab can be created, destroyed and recreated from a repository, the lab itself becomes evidence of how I work.
+
+## How this connects to the roadmap
+
+This lab sits in the 2027 cloud foundation phase and feeds the 2028 data engineering foundation on my [engineering journey](/journey). The milestones I am working toward are practical:
+
+1. Land sample data in a raw S3 prefix and catalogue it with a Glue crawler.
+2. Write a Glue job that produces a typed, partitioned curated table.
+3. Run at least three Athena queries, including one that demonstrates partition pruning.
+4. Rebuild the environment with Terraform and tear it down cleanly.
+5. Write up what broke and what it cost.
+
+When those steps are complete, the project page and repository will be linked. Until then, this is a plan in progress — and I would rather publish the plan honestly than dress up a tutorial as production experience.

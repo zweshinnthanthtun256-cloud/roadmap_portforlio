@@ -1,0 +1,105 @@
+---
+title: "My AWS cloud foundation roadmap for 2027, in practical terms"
+description: "A learning note turning the 2027 phase of my engineering journey into concrete study areas and build milestones: Linux and networking, Docker, Terraform, core AWS services and documented labs."
+date: "2026-09-29"
+category: "Cloud Engineering"
+tags: ["cloud-engineering", "aws", "roadmap", "learning"]
+featured: false
+---
+
+I have published my [engineering journey](/journey) as a three-year roadmap. The first phase, 2027, is titled "Full-Stack Developer + Cloud Foundation". A roadmap is only useful if it becomes concrete, so this article translates that phase into the specific things I plan to learn and build.
+
+<Callout type="warning" title="Roadmap, not experience">
+This is a plan for 2027. It is not a description of completed work. Cloud Engineering — AWS, Docker, Terraform and GitHub Actions in depth — is an active learning area for me, built on top of my current professional work with Linux, GitLab CI/CD and Laravel.
+</Callout>
+
+## Where I am starting from
+
+The foundation is not zero. My day job involves deploying and supporting Laravel applications on Linux servers, maintaining GitLab CI/CD pipelines and troubleshooting production issues. That gives me a working intuition for how software runs on a server.
+
+What I do not yet have is depth in designing cloud infrastructure deliberately: networking, identity, containers, infrastructure as code and operating services on AWS. The 2027 phase is about converting operational familiarity into engineering skill.
+
+## The five study areas
+
+### 1. Linux and networking fundamentals
+
+Cloud certifications love service names, but most real troubleshooting still comes back to the operating system and the network. I want to be genuinely comfortable with:
+
+- Processes, signals, services and log locations on modern Linux.
+- Permissions, users and SSH access patterns.
+- DNS, TCP ports, firewalls and what a security group actually filters.
+- Load, memory and disk investigation when a host is unhealthy.
+
+Practice idea: run a small Linux server from scratch, deploy a containerised application to it, break it on purpose (bad permissions, wrong port, full disk) and document the diagnosis.
+
+### 2. Containers with Docker
+
+Docker turns "it runs on my machine" into a reproducible unit. Beyond writing a basic Dockerfile, the 2027 goal is to understand:
+
+- Multi-stage builds that keep runtime images small.
+- How networking, volumes and environment variables connect containers.
+- Running an application plus MySQL, Redis, a queue worker and a scheduler with Compose.
+- Container logs and health checks as operational basics.
+
+This also connects directly to CI/CD: building a container image once in a pipeline and promoting the same image between environments is a pattern I want to have working on my own projects.
+
+### 3. Infrastructure as code with Terraform
+
+Terraform is where delivery discipline becomes infrastructure discipline. The first milestones are modest:
+
+- Declare S3 buckets with lifecycle rules and IAM policies as code.
+- Build a VPC with public and private subnets and correct route tables.
+- Provision compute and attach least-privilege IAM roles.
+- Store state remotely and run `terraform fmt`, `validate` and `plan` in CI on every pull request.
+
+The lesson I expect to learn from Terraform is that a plan is a review artefact. Rendering a diff of infrastructure changes before applying them is the cloud equivalent of a good pull request.
+
+### 4. Core AWS services
+
+The aim is breadth over the core building blocks, not an encyclopaedia:
+
+| Area | Services to learn first |
+| --- | --- |
+| Identity | IAM users, roles, policies and least privilege |
+| Networking | VPC, subnets, route tables, internet and NAT gateways, security groups |
+| Compute | EC2, AMIs and how a Linux host is provisioned and accessed |
+| Storage | Amazon S3, bucket policies and lifecycle rules |
+| Operations | CloudWatch logs, metrics and alarms |
+
+Each service should appear in at least one hands-on lab. I am wary of "tutorial completion" as a measure of learning, so every lab needs a small twist that forces decisions: a different region, tighter bucket policy, alarms that actually fire.
+
+### 5. Documenting and shipping labs
+
+The final study area is writing. Each lab should leave two artefacts: a repository with a working definition and a short article that explains a decision, a failure mode and a cost consideration. If I cannot explain a lab clearly, I probably do not understand it yet.
+
+## A practical sequence for 2027
+
+The plan is intentionally ordered, because later skills depend on earlier ones:
+
+1. **Containerise a real project** — pick an existing Laravel or React application and create Dockerfiles and a Compose stack that run it like production.
+2. **Deploy it to a Linux cloud host** — a single EC2 instance in a VPC, with SSH access through a security group, logs in CloudWatch and an S3 bucket for static assets.
+3. **Rebuild the environment in Terraform** — then destroy it and recreate it from code to prove reproducibility.
+4. **Add CI checks** — GitHub Actions running Docker build and Terraform plan on pull requests.
+5. **Write it up** — two articles: one on the environment and one on the Terraform structure.
+6. **Track cost and teardown** — document the running cost and the exact teardown steps. A lab that is expensive to keep around is a lab I will avoid practising.
+
+## About certification
+
+I plan to prepare for and take the **AWS Certified Cloud Practitioner** exam as a learning checkpoint. It is not the destination. I value it for what preparing forces me to cover: a coherent pass over AWS terminology, billing, security basics and global infrastructure.
+
+<Callout type="tip" title="Checkpoints, not trophies">
+A certification is a checkpoint. The proof of skill is the repository, the deployed environment, the troubleshooting notes and the ability to explain trade-offs. I will list the certification when it is earned — and I will not list it before then.
+</Callout>
+
+## What "done" looks like for the 2027 phase
+
+By the end of 2027, I want to be able to say, truthfully:
+
+- I have deployed and operated a small application on AWS using Linux, Docker and Terraform, and rebuilt it from code.
+- I have automated checks and deployment steps in CI and understand where the secrets live.
+- I can use core AWS services without copying a tutorial line by line.
+- I have published at least two documented cloud labs and articles.
+
+That outcome — "a confident full-stack engineer who can explain and operate the cloud basics behind the applications they build" — is the stated goal of the 2027 phase. It is ambitious enough to matter and concrete enough to measure.
+
+When the milestones are reached, the [projects](/projects) page and this blog will be updated with the real work. Until then, the roadmap is a commitment, not a claim.

@@ -1,0 +1,91 @@
+---
+title: "From application developer to data engineer: what transfers and what doesn't"
+description: "A reflective learning note on moving from Laravel application development toward data engineering: the habits that carry over, the gaps that don't, and how I am closing them deliberately."
+date: "2026-12-15"
+category: "Data Engineering"
+tags: ["career", "data-engineering", "learning", "sql"]
+featured: false
+---
+
+Most of my professional experience is application development: Laravel, PHP, MySQL, Vue.js, REST APIs and the operational reality of keeping those systems working. Data engineering is where I want to go next. The more I study, the more I notice which instincts transfer cleanly — and which ones actively get in the way.
+
+This is a learning note about that transition. It is not a claim of data engineering experience.
+
+<Callout type="learning" title="Where this comes from">
+My on-the-job experience is full-stack development with Laravel. Data engineering — Python, Spark, Glue, Airflow, warehouses — is structured study and practice toward future work. Everything here is written through that lens.
+</Callout>
+
+## What transfers from application development
+
+Some of the most useful habits for a data engineer are already part of application engineering.
+
+### Data modelling
+
+Designing relational schemas teaches you to think about entities, relationships and constraints. The difference in analytics is the objective: application schemas are optimised for correct transactions, while analytical schemas are optimised for questions. Normalisation gives way to star schemas and wider tables, but the underlying discipline — choosing a grain, keeping keys consistent, knowing what one row means — is the same.
+
+The question **"what does one row represent?"** is the single most useful question I carried over. In an inventory ledger, one row is a movement. In a sales fact table, one row might be an order line. Getting that phrase right prevents a surprising number of bugs.
+
+### Thinking in constraints and transactions
+
+Application work teaches you not to trust the client, to enforce uniqueness at the database level and to keep related writes in one transaction. Data pipelines have an analogous principle: **idempotency**. Re-running a job must not double-count data. For me, that is the batch equivalent of a unique constraint and a transaction.
+
+### Debugging against real state
+
+Production incidents teach a method: reproduce, inspect the actual data, form a hypothesis, check the logs, fix the root cause and verify. Pipelines fail in familiar ways — a schema change, a null where none was expected, a late-arriving file, a timezone mismatch. The debugging posture is the same even when the tools are different.
+
+### Delivery discipline
+
+CI checks, version upgrades, code review and documentation are not chores unique to application teams. A data pipeline that nobody can confidently change is just as fragile as an application without tests.
+
+## What doesn't transfer automatically
+
+The gaps are real, and naming them has made my learning plan much more focused.
+
+### Single-node intuition
+
+In web applications, the database and application servers handle a workload that is often modest in data size. Data engineering regularly deals with volumes and shapes where per-row loops, single-threaded assumptions and naive queries stop being acceptable. Even when the first labs are small, I need to learn to think in partitions, distributed joins and data movement.
+
+### Idempotency at the partition level
+
+Application transactions usually protect one request. Batch pipelines reprocess windows of history. I am learning to design each job so it can overwrite a specific partition safely, and so that a failed run can be retried without manual cleanup.
+
+### Orchestration and dependencies
+
+A web request triggers work directly. A pipeline is a graph of jobs with schedules, upstream data dependencies, retries and alerts. Writing my first Apache Airflow DAGs will be a new kind of programming: thinking in tasks and dependencies rather than controllers and services.
+
+### Data quality as a first-class contract
+
+Applications validate input at the boundary. Pipelines need to do more: define expectations for the data itself — non-null keys, accepted ranges, fresh partitions, row count drift — and fail or alert when reality diverges. I want to build a habit of writing expectations alongside every transformation.
+
+### Cost as an engineering constraint
+
+In application hosting, cost is usually a monthly capacity decision. In cloud data engineering, cost is attached to behaviour: bytes scanned by a query, data shuffled by a job, storage kept forever. Partitioning, columnar formats and lifecycle policies are engineering decisions with direct cost consequences. This is one reason I am learning Athena and S3 deliberately.
+
+## The order I am learning things
+
+It is tempting to jump straight to the most visible tools — Spark, Airflow, warehouses — because they look like the job. I am taking a more deliberate order:
+
+1. **SQL depth first.** Analytical SQL (windows, CTEs, aggregation grain, joins that preserve or multiply rows) is the language of the field. If my SQL is strong, every tool downstream becomes easier to understand.
+2. **Python for data work.** Typed, well-structured Python for file handling, transformations, testing and automation — not scripts that live in a notebook cell forever.
+3. **Storage and cataloguing on AWS.** Amazon S3 zones, partitioning and the Glue Data Catalog, because every AWS data service builds on them.
+4. **Batch processing.** AWS Glue jobs and PySpark, with idempotent partition writes and explicit schemas.
+5. **Orchestration.** Apache Airflow as the place where jobs become dependable workflows.
+6. **Warehousing.** Amazon Redshift and dimensional modelling for analytical workloads.
+
+This order matches the 2027–2029 phases on my [engineering journey](/journey). It also means the early labs look modest: small data, clear steps, documented decisions. That is intentional. I would rather understand every layer of a small pipeline than copy a large one I cannot explain.
+
+## How I will know the transition is working
+
+A title change is not the signal I care about. These are:
+
+- I can take a raw dataset and deliver a curated, partitioned table that someone else can query without asking me what the columns mean.
+- My pipelines re-run safely without hand-editing data.
+- I write tests and data quality checks as naturally as I write feature tests.
+- I can explain the cost profile of a query or a job and reduce it deliberately.
+- I can describe the architecture and trade-offs of a data platform on a whiteboard, without hedging.
+
+## Closing thought
+
+Application development gave me something valuable: a healthy respect for production. Data engineering adds new failure modes, new scales and new tools, but the standard is the same — systems that can be trusted, understood and maintained.
+
+That is why the roadmap is honest about what is planned and what is done. The point is not to look like a data engineer. It is to become one, one documented build at a time.
